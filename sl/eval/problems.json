@@ -1,0 +1,17 @@
+[
+  {
+    "id": "P1",
+    "name": "Distributed Rate Limiter",
+    "problem": "Design a resilient distributed rate limiter system that handles multi-tenant bursty traffic while guaranteeing low latency (<5ms) and strict rate limit enforcement."
+  },
+  {
+    "id": "P2",
+    "name": "Distributed Cache Invalidation",
+    "problem": "Design a cache invalidation strategy for a globally distributed microservices ecosystem maintaining event consistency without strong locks."
+  },
+  {
+    "id": "P3",
+    "name": "Behavioral Modeling & Active Inference",
+    "problem": "Design an intelligent behavioral modeling system that integrates cognitive architectures, LLMs, and active inference to estimate latent human beliefs and goals from longitudinal dialogue."
+  }
+]
