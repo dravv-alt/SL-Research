@@ -81,3 +81,6 @@ class SoCEmitter:
 
     def on_commit(self, node_id: str, value: float):
         self._emit("commit", f"[COMMIT] best branch: node_{node_id} (V={value:.2f})")
+
+    def on_incomplete(self, missing: list[str]):
+        self._emit("gate", f"[INCOMPLETE] no committed answer; missing: {', '.join(missing)}")

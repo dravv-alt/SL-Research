@@ -2,9 +2,38 @@
 import json
 import re
 import ollama
+from typing import Any, Iterator
 
 DEFAULT_MODEL = "sl"
 FALLBACK_MODELS = ["llama3:latest", "llama3", "qwen2.5:3b", "qwen2.5"]
+
+
+class OllamaBackend:
+    """Ollama adapter implementing the product Backend protocol."""
+
+    def __init__(self, model: str = DEFAULT_MODEL):
+        self.model = model
+        self.name = f"ollama:{model}"
+
+    def capabilities(self) -> set[str]:
+        return {"stream", "json"}
+
+    def generate(self, messages, *, params: dict[str, Any] | None = None, stream: bool = False):
+        active_model = _get_active_model(self.model)
+        prompt = "\n\n".join(
+            f"{message['role'].upper()}: {message['content']}" for message in messages
+        )
+        options = dict(params or {})
+        if not stream:
+            response = ollama.generate(model=active_model, prompt=prompt, options=options)
+            return response["response"].strip()
+
+        def chunks() -> Iterator[str]:
+            for part in ollama.generate(model=active_model, prompt=prompt, options=options, stream=True):
+                text = part.get("response", "")
+                if text:
+                    yield text
+        return chunks()
 
 def _get_active_model(preferred_model: str = DEFAULT_MODEL) -> str:
     """Check installed models via ollama and return preferred or best fallback."""

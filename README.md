@@ -732,6 +732,39 @@ Use environment variables or secret-management facilities for credentials.
 
 ---
 
+# Product Development Quickstart
+
+The runnable product path is separate from the research notebooks.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
+ollama serve
+ollama create sl -f Modelfile
+```
+
+Run the event-driven CLI:
+
+```powershell
+python -m sl.main "Design a resilient distributed rate limiter" -k 2 -d 2 -i 20
+```
+
+Every run writes `config.json`, `events.jsonl`, and `result.json` under `runs/<run_id>/`.
+
+Run the local application:
+
+```powershell
+uvicorn sl.server:app --reload
+cd ui
+npm install
+npm run dev
+```
+
+The server exposes exactly three product endpoints: `POST /runs`, `GET /runs/{run_id}/events`, and `POST /runs/{run_id}/commands`.
+
+---
+
 # License
 
 MIT License

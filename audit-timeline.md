@@ -32,6 +32,26 @@ Based on the current project status and research roadmap, here are the immediate
 
 ## 📅 Timeline Log
 
+### [2026-10-09] - Product Application Backend and Live UI
+- **Scope:** Development track only; research notebooks and experimental work were not changed.
+- **Implemented:** Backend protocol with Ollama and fake adapters; model-backed JSON judge; locked composite rubric; structured adversarial attack; expanded node schema; typed monotonic event bus; crash-safe JSONL run storage; iteration-boundary command queue; production engine; event-subscriber CLI; three-endpoint FastAPI server with SSE; and a Vite React UI consuming real events.
+- **Product controls:** Boost, prune, inject, pause, resume, stop, and extend-budget commands are accepted through the single-writer queue. Steering remains excluded because it depends on the deferred white-box backend.
+- **Outputs:** Each run produces `config.json`, `events.jsonl`, and `result.json`; locked runs remain explicitly incomplete and never generate a committed answer.
+- **Verification:** Python compile check and fake-backend product smoke test passed. Full dependency-backed pytest/server verification remains pending because package installation did not complete in the execution environment.
+- **Status:** ✅ APPLICATION PATH IMPLEMENTED; dependency installation and end-to-end local launch verification remain.
+
+### [2026-10-09] - Commitment Integrity Sprint
+- **Files Changed:** `sl/core/gate.py`, `sl/core/mcts.py`, `sl/core/soc.py`, `sl/main.py`, `sl/tests/test_gate.py`, `sl/tests/test_mcts.py`
+- **What Changed:**
+  - Added explicit adversarial outcomes: `NOT_RUN`, `PASSED`, `INCONCLUSIVE`, and `FAILED`.
+  - Changed the Commitment Gate so only a passed adversarial check satisfies the adversarial condition; retained compatibility with the previous Boolean gate argument.
+  - Prevented final-answer generation unless the Commitment Gate is open. Locked runs now return `status="incomplete"`, `committed_answer=None`, the best uncommitted reasoning trajectory, and the missing gate conditions.
+  - Changed MCTS selection to choose only from expandable frontier nodes, preventing exhausted maximum-depth branches from consuming the remaining iteration budget.
+  - Updated the CLI to report locked/incomplete runs without presenting draft reasoning as a committed answer.
+  - Added regression tests for locked-run final-generation suppression, explicit adversarial pass/inconclusive outcomes, gate rejection of inconclusive checks, and expandable-frontier selection.
+- **Verification:** Python compilation passed; targeted runtime checks for locked commitment, successful commitment, and frontier selection passed. Full pytest execution was unavailable because dependency installation in the isolated virtual environment did not complete.
+- **Status:** ✅ IMPLEMENTED; full suite rerun remains required when project dependencies are available.
+
 ### [2026-08-19] - Task 2: Tree Bookkeeping Audit & Deduplication of Backprop
 - **Files Changed:** `sl/core/node.py`, `sl/core/mcts.py`, `sl/tests/test_node.py`, `sl/tests/test_mcts.py`
 - **What Changed:**

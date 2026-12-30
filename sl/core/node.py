@@ -29,7 +29,15 @@ class Node:
 
     # ── Constructor ───────────────────────────────────────────────────────
 
-    def __init__(self, state: str, parent: Optional["Node"] = None, depth: int = 0):
+    def __init__(
+        self,
+        state: str,
+        parent: Optional["Node"] = None,
+        depth: int = 0,
+        *,
+        step_text: str = "",
+        origin: str = "model",
+    ):
         Node._id_counter += 1
         self.node_id:  int           = Node._id_counter  # stable, unique per process
         self.state:    str           = state      # Reasoning context at this point
@@ -38,6 +46,14 @@ class Node:
         self.visits:   int           = 0          # Total scores propagated through
         self.value:    float         = 0.0        # Running-average score [0.0, 1.0]
         self.depth:    int           = depth      # Edges from root
+        self.step_text: str          = step_text
+        self.confidence: Optional[float] = None
+        self.rubric: Optional[dict]  = None
+        self.novelty: Optional[float] = None
+        self.pruned: bool            = False
+        self.boosted: float          = 0.0
+        self.origin: str             = origin
+        self.flags: list[str]        = []
 
     # ── UCT ───────────────────────────────────────────────────────────────
 

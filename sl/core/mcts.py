@@ -2,7 +2,7 @@
 from sl.core.node import Node
 from sl.core.prm import score_step
 from sl.core.soc import SoCEmitter
-from sl.core.gate import CommitmentGate, GateStatus
+from sl.core.gate import AdversarialStatus, CommitmentGate, GateStatus
 from sl.models.ollama_client import generate_branches, generate_committed_answer
 
 
@@ -40,7 +40,7 @@ class MCTSEngine:
         self.root           = Node(state="", depth=0)
         self.all_nodes:     list[Node] = [self.root]
         self.branches_explored  = 0
-        self.adversarial_done   = False
+        self.adversarial_status = AdversarialStatus.NOT_RUN
         self.iterations_run     = 0              # How many loop bodies actually executed
         self.termination_reason = "not_started"  # Set by run() on exit
 
@@ -62,10 +62,16 @@ class MCTSEngine:
     # ── SELECT ────────────────────────────────────────────────────────────
 
     def select(self) -> Node:
-        """Traverse tree from root choosing highest-UCT child until a leaf or max depth."""
-        node = self.root
-        while node.children and node.depth < self.max_depth:
-            node = max(node.children, key=lambda n: n.uct(self.C))
+        """Choose the highest-UCT node that can actually be expanded."""
+        frontier = [
+            node
+            for node in self.all_nodes
+            if node.depth < self.max_depth and not node.children
+        ]
+        if not frontier:
+            raise RuntimeError("select() called with no expandable nodes")
+
+        node = max(frontier, key=lambda n: n.uct(self.C))
         self.soc.on_select(
             node_id=str(node.node_id),
             reason=f"UCT={node.uct(self.C):.3f}" if node.visits > 0 else "unvisited",
@@ -144,11 +150,11 @@ class MCTSEngine:
 
     # ── ADVERSARIAL CHECK ─────────────────────────────────────────────────
 
-    def adversarial_check(self, best_node: Node) -> bool:
+    def adversarial_check(self, best_node: Node) -> AdversarialStatus:
         """Find non-root node with lowest value and evaluate contrast against best node."""
         if len(self.all_nodes) < 2:
-            self.adversarial_done = True
-            return True
+            self.adversarial_status = AdversarialStatus.FAILED
+            return self.adversarial_status
 
         worst = min(self.all_nodes[1:], key=lambda n: n.value)
         gap = best_node.value - worst.value
@@ -157,14 +163,17 @@ class MCTSEngine:
             self.soc.on_soc(
                 f"adversarial check: best({best_node.value:.2f}) vs worst({worst.value:.2f}) — gap={gap:.2f}—"
             )
-            self.adversarial_done = True
-            return True
+            self.adversarial_status = AdversarialStatus.PASSED
+            return self.adversarial_status
 
         self.soc.on_contradiction(
             f"low confidence — best/worst gap={gap:.2f}, adversarial contrast logged"
         )
-        self.adversarial_done = True
-        return gap > 0.1
+        if gap > 0.1:
+            self.adversarial_status = AdversarialStatus.PASSED
+        else:
+            self.adversarial_status = AdversarialStatus.INCONCLUSIVE
+        return self.adversarial_status
 
     # ── MAIN SEARCH LOOP ──────────────────────────────────────────────────
 
@@ -196,6 +205,11 @@ class MCTSEngine:
 
         # Default termination: budget exhausted (overwritten on early exit).
         self.termination_reason = "budget_exhausted"
+        status = self.gate.evaluate(
+            branches_explored=self.branches_explored,
+            depth_reached=0,
+            adversarial_status=self.adversarial_status,
+        )
 
         for _ in range(self.max_iterations):
             self.iterations_run += 1
@@ -235,13 +249,13 @@ class MCTSEngine:
             status = self.gate.evaluate(
                 branches_explored=self.branches_explored,
                 depth_reached=depth_reached,
-                adversarial_done=self.adversarial_done,
+                adversarial_status=self.adversarial_status,
             )
 
             # Trigger adversarial check once initial branch/depth conditions met
             if (status.branches_explored >= self.gate.min_branches
                     and status.depth_reached >= self.gate.min_depth
-                    and not self.adversarial_done):
+                    and self.adversarial_status is not AdversarialStatus.PASSED):
                 best = max(self.all_nodes[1:], key=lambda n: n.value)
                 self.adversarial_check(best)
 
@@ -249,7 +263,7 @@ class MCTSEngine:
             status = self.gate.evaluate(
                 branches_explored=self.branches_explored,
                 depth_reached=depth_reached,
-                adversarial_done=self.adversarial_done,
+                adversarial_status=self.adversarial_status,
             )
 
             if status.open:
@@ -266,19 +280,28 @@ class MCTSEngine:
             else self.root
         )
 
-        self.soc.on_commit(
-            node_id=str(best_node.node_id),
-            value=best_node.value,
-        )
-
-        committed_answer = generate_committed_answer(
-            problem=self.problem,
-            best_reasoning=best_node.state,
-            model=self.model,
-        )
+        if status.open:
+            self.soc.on_commit(
+                node_id=str(best_node.node_id),
+                value=best_node.value,
+            )
+            committed_answer = generate_committed_answer(
+                problem=self.problem,
+                best_reasoning=best_node.state,
+                model=self.model,
+            )
+            result_status = "committed"
+        else:
+            self.soc.on_incomplete(status.missing)
+            committed_answer = None
+            result_status = "incomplete"
 
         return {
+            "status":             result_status,
             "committed_answer":   committed_answer,
+            "draft_reasoning":    best_node.state or None,
+            "gate_status":        status,
+            "adversarial_status": self.adversarial_status.value,
             "best_value":         best_node.value,
             "branches_explored":  self.branches_explored,
             "total_nodes":        len(self.all_nodes),
