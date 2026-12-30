@@ -1,8 +1,11 @@
-import pytest
+from types import SimpleNamespace
 from unittest.mock import patch
+
+import pytest
+
 from sl.core.mcts import MCTSEngine
 from sl.core.soc import SoCEmitter
-from sl.core.gate import CommitmentGate
+from sl.core.gate import AdversarialStatus, CommitmentGate
 
 
 # ── Shared mock branch data ────────────────────────────────────────────────────
@@ -10,6 +13,11 @@ from sl.core.gate import CommitmentGate
 _BRANCH_A = "However, approach A has latency issues under burst load."
 _BRANCH_B = "Alternatively, approach B uses ring buffers to stabilize throughput."
 _TWO_BRANCHES = [_BRANCH_A, _BRANCH_B]
+
+
+def _scores(*totals):
+    """Fixed PRM results, so gate tests do not depend on the scoring heuristics."""
+    return [SimpleNamespace(total=t, rationale="fixed test score") for t in totals]
 
 
 # ── Existing tests (preserved) ────────────────────────────────────────────────
@@ -25,9 +33,10 @@ def test_mcts_engine_initialization():
     assert engine.termination_reason == "not_started"
 
 
+@patch("sl.core.mcts.score_step", side_effect=_scores(0.3, 0.9))
 @patch("sl.core.mcts.generate_branches")
 @patch("sl.core.mcts.generate_committed_answer")
-def test_mcts_engine_run_flow(mock_committed, mock_branches):
+def test_mcts_engine_run_flow(mock_committed, mock_branches, mock_score):
     """Gate opens in the first iteration when conditions are already met."""
     mock_branches.return_value = _TWO_BRANCHES
     mock_committed.return_value = "Committed Architecture: Approach B with Ring Buffers."
@@ -46,6 +55,13 @@ def test_mcts_engine_run_flow(mock_committed, mock_branches):
     # Task 1: new fields must be present and meaningful
     assert results["iterations_run"] >= 1
     assert results["termination_reason"] == "gate_open"
+
+    # A clear best/worst contrast passes the adversarial check and commits
+    assert results["status"] == "committed"
+    assert results["adversarial_status"] == "passed"
+    assert results["gate_status"].open
+    mock_committed.assert_called_once()
+    assert mock_committed.call_args.kwargs["best_reasoning"] == _BRANCH_B
 
 
 # ── New Task 1 tests ──────────────────────────────────────────────────────────
@@ -114,12 +130,13 @@ def test_mcts_budget_exhausted(mock_committed, mock_branches):
     assert results["termination_reason"] == "budget_exhausted"
 
 
+@patch("sl.core.mcts.score_step", side_effect=_scores(0.3, 0.9))
 @patch("sl.core.mcts.generate_branches")
 @patch("sl.core.mcts.generate_committed_answer")
-def test_mcts_gate_opens_before_budget(mock_committed, mock_branches):
+def test_mcts_gate_opens_before_budget(mock_committed, mock_branches, mock_score):
     """
-    With a permissive gate (min_branches=2) and 20 iterations, the gate
-    must open in the first iteration and the engine must report gate_open,
+    With a permissive gate (min_branches=2), clearly separated branch scores
+    and 20 iterations, the gate must open in the first iteration and the engine must report gate_open,
     not budget_exhausted or tree_exhausted.
     """
     mock_branches.return_value = _TWO_BRANCHES
@@ -295,3 +312,89 @@ def test_mcts_tree_bookkeeping_exact(mock_committed, mock_branches):
     # branches_explored == 6, so root.visits must equal 6.
     assert root.visits == results["branches_explored"]
 
+
+# ── Adversarial status and incomplete results ─────────────────────────────────
+
+@patch("sl.core.mcts.score_step", side_effect=lambda *a, **k: _scores(0.5)[0])
+@patch("sl.core.mcts.generate_branches", return_value=_TWO_BRANCHES)
+@patch("sl.core.mcts.generate_committed_answer")
+def test_mcts_inconclusive_check_never_commits(mock_committed, mock_branches, mock_score):
+    """Equal scores give no contrast: the gate stays locked and no answer is generated."""
+    engine = MCTSEngine(
+        problem="No contrast",
+        K=2,
+        max_depth=2,
+        soc=SoCEmitter(pacing_ms=0),
+        gate=CommitmentGate(min_branches=2, min_depth=1),
+    )
+
+    results = engine.run()
+
+    assert results["status"] == "incomplete"
+    assert results["committed_answer"] is None
+    assert results["draft_reasoning"]
+    assert results["adversarial_status"] == "inconclusive"
+    assert results["termination_reason"] == "tree_exhausted"
+    assert results["gate_status"].missing == ["adversarial check (inconclusive)"]
+    mock_committed.assert_not_called()
+
+
+@patch("sl.core.mcts.generate_branches", return_value=[])
+@patch("sl.core.mcts.generate_committed_answer")
+def test_mcts_failed_generation_reports_incomplete(mock_committed, mock_branches):
+    """If no branch is ever generated, stop at the budget without inventing an answer."""
+    engine = MCTSEngine(
+        problem="Model offline", max_iterations=3, soc=SoCEmitter(pacing_ms=0)
+    )
+
+    results = engine.run()
+
+    assert results["iterations_run"] == 3
+    assert results["termination_reason"] == "budget_exhausted"
+    assert results["total_nodes"] == 1
+    assert results["status"] == "incomplete"
+    assert results["committed_answer"] is None
+    assert results["draft_reasoning"] is None
+    assert results["adversarial_status"] == "not_run"
+    mock_committed.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "best, worst, expected",
+    [
+        (0.90, 0.30, AdversarialStatus.PASSED),
+        (0.65, 0.50, AdversarialStatus.PASSED),
+        (0.55, 0.50, AdversarialStatus.INCONCLUSIVE),
+        (0.50, 0.50, AdversarialStatus.INCONCLUSIVE),
+    ],
+)
+@patch("sl.core.mcts.generate_branches", return_value=_TWO_BRANCHES)
+def test_adversarial_check_depends_on_score_gap(mock_branches, best, worst, expected):
+    engine = MCTSEngine(problem="Gap", soc=SoCEmitter(pacing_ms=0))
+    low, high = engine.expand(engine.root)
+    low.value, high.value = worst, best
+
+    assert engine.adversarial_check(high) is expected
+    assert engine.adversarial_status is expected
+
+
+def test_adversarial_check_fails_without_branches():
+    engine = MCTSEngine(problem="Root only", soc=SoCEmitter(pacing_ms=0))
+
+    assert engine.adversarial_check(engine.root) is AdversarialStatus.FAILED
+
+
+# ── Selection ─────────────────────────────────────────────────────────────────
+
+@patch("sl.core.mcts.generate_branches", return_value=_TWO_BRANCHES)
+def test_select_only_returns_expandable_nodes(mock_branches):
+    engine = MCTSEngine(problem="Select", max_depth=2, soc=SoCEmitter(pacing_ms=0))
+    assert engine.select() is engine.root
+
+    first, second = engine.expand(engine.root)
+    engine.expand(first)
+    assert engine.select() is second
+
+    engine.expand(second)
+    with pytest.raises(RuntimeError, match="no expandable nodes"):
+        engine.select()
